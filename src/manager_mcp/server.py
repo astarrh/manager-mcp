@@ -162,7 +162,7 @@ async def _fetch_report(name: str, **period: Any) -> dict[str, Any]:
 
 @mcp.tool(
     description=(
-        "List curated Manager.io capabilities. Default is read-only (15 tools). "
+        "List curated Manager.io capabilities. Default is read-only (16 tools). "
         "Task tools register when write scopes match. create_*/delete_* for documents "
         "that task tools cover register only with the raw scope."
     ),
@@ -438,9 +438,12 @@ async def tax_summary(
         "Manager. Blocks if opening + transactions != closing, if a transaction may already be "
         "in Manager, or if an account or division is missing. Flags transactions whose division "
         "is not the one that owns the account. Returns approval_code only when nothing blocks. "
-        "statement: {account, home_division (needed for a Chart of Accounts account), "
+        "A blocked draft returns draft_id; answer it with revise_draft. "
+        "statement: {account, home_division (optional if MANAGER_MCP_CASH_ACCOUNTS names the "
+        "account; for a card, balances owed are negative), "
         "period_start, period_end, opening_balance, closing_balance, transactions: [{date, "
         "amount (money in positive, out negative, as a string), description, account, division, "
+        "posted? (billing date, for a card purchase made before period_start), "
         "splits?: [{account, division, amount}], duplicate?: 'skip'|'post'}]}. Accounts and "
         "divisions are names or keys. Omit account or division when unsure; never guess. "
         "For a transfer, account is the other bank account. Show the person the whole draft."
@@ -449,6 +452,24 @@ async def tax_summary(
 )
 async def draft_statement(statement: dict[str, Any]) -> dict[str, Any]:
     return await _st.draft_statement(get_client(), statement)
+
+
+@mcp.tool(
+    description=(
+        "Answer a draft's questions without resending the statement. draft: its draft_id or "
+        "approval_code. changes: transaction number to {account, division, description, "
+        "duplicate, splits, posted}. skip_all_duplicates: true only after the person has "
+        "confirmed that every listed possible duplicate is the same transaction. Returns the new "
+        "draft; writes nothing to Manager."
+    ),
+    annotations=_READ_ANNOTATIONS,
+)
+async def revise_draft(
+    draft: str,
+    changes: dict[str, dict[str, Any]] | None = None,
+    skip_all_duplicates: bool = False,
+) -> dict[str, Any]:
+    return await _st.revise_draft(get_client(), draft, changes, skip_all_duplicates)
 
 
 @mcp.tool(
@@ -467,7 +488,7 @@ async def verify_statement(approval_code: str) -> dict[str, Any]:
     description=(
         "Cash held by each division and what divisions owe each other. List any Chart of "
         "Accounts accounts that hold cash in cash_ledger_accounts; Bank and Cash Accounts are "
-        "always included."
+        "always included. Leave it out to use MANAGER_MCP_CASH_ACCOUNTS."
     ),
     annotations=_READ_ANNOTATIONS,
 )
@@ -479,7 +500,8 @@ async def division_balances(cash_ledger_accounts: list[str] | None = None) -> di
     description=(
         "Audit journal entries for division mistakes: lines with no division, asset lines marked "
         "with a division that does not own the account, and entries that cross divisions. "
-        "account_divisions maps each cash account to its owner, e.g. {'Youth Checking': 'Youth'}. "
+        "account_divisions maps each cash account to its owner, e.g. {'Youth Checking': 'Youth'}; "
+        "leave it out to use MANAGER_MCP_CASH_ACCOUNTS. "
         "Changes nothing. Reads one record per entry, so give dates for a large set of books."
     ),
     annotations=_READ_ANNOTATIONS,

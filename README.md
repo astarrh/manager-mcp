@@ -28,7 +28,7 @@
 
 ## Features
 
-- **Read-only by default.** With no scopes set, the server registers 15 read tools and nothing that can change data. Every read tool declares the MCP read-only annotation.
+- **Read-only by default.** With no scopes set, the server registers 16 read tools and nothing that can change data. Every read tool declares the MCP read-only annotation.
 - **Remote HTTP mode.** Opt-in Streamable HTTP with Google sign-in, an email allowlist and 24-hour tokens, for remote MCP connectors behind a TLS reverse proxy.
 - **Scoped writes.** `MANAGER_MCP_WRITE_SCOPES` and `MANAGER_MCP_DELETE_SCOPES` take a comma-separated list of domains. Delete is never implied by write.
 - **Task tools.** Intent-shaped writes such as `record_customer_payment` (receipt plus invoice allocation) instead of raw form posts.
@@ -148,7 +148,7 @@ A narrow set covers most bookkeeping:
 
 ## Tools
 
-The server registers 15 read tools with no scopes, and more as scopes are added.
+The server registers 16 read tools with no scopes, and more as scopes are added.
 
 ### Read tools (always on)
 
@@ -218,6 +218,7 @@ A deposit is not revenue. Confirm tax and VAT treatment of deposits with your ac
 | Tool | Access | What it does |
 | --- | --- | --- |
 | `draft_statement` | read | Checks a statement: balance, duplicates, missing accounts or divisions, division mismatches. Returns an approval code when nothing blocks. |
+| `revise_draft` | read | Answers a draft's questions without resending the statement. |
 | `post_statement` | write (`ledger` or `banking`) | Posts exactly the approved draft, or refuses. Then verifies. |
 | `verify_statement` | read | Compares Manager with the draft line by line. Returns the report. |
 | `division_balances` | read | Cash per division, and what divisions owe each other. |
@@ -242,14 +243,19 @@ The approval code proves that what is posted is what was drafted. It cannot prov
     "env": {
       "MANAGER_API_URL": "http://127.0.0.1:55667/api2",
       "MANAGER_API_KEY": "<token>",
-      "MANAGER_MCP_WRITE_SCOPES": ""
+      "MANAGER_MCP_WRITE_SCOPES": "",
+      "MANAGER_MCP_CASH_ACCOUNTS": "Youth Checking = Youth; Arts Checking = Arts"
     }
   }
 }
 ```
 
+`MANAGER_MCP_CASH_ACCOUNTS` lists your Chart of Accounts cash and card accounts and the division that owns each. Reports, the audit and new drafts use it. Leave it out if you only use Bank and Cash Accounts.
+
 4. Quit and reopen Claude. Manager must be open too.
 5. Leave the write scopes empty until the drafts and the audit look right. Then set it to `ledger`.
+
+**Card statements:** balances owed are negative. For a purchase made before the statement period but billed in it, keep the purchase date and set `posted` to the billing date.
 
 One token reaches one business. Add a second entry for a second business.
 

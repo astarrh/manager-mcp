@@ -29,17 +29,17 @@ Ask for any that are missing. Keep the answers, and the payee rules, in `posting
 - Statement drop folder
 - Folder where original statements are filed
 - Folder where reports are saved
-- Each cash account and the division that owns it
+- Each cash account and the division that owns it (these belong in the connector setting `MANAGER_MCP_CASH_ACCOUNTS`)
 - Payee rules, such as "STAPLES: Supplies, same division as the account"
 
 ## Steps
 
 1. **Read.** Use the CSV for transactions when there is one, and the PDF for opening and closing balances. If the CSV and PDF disagree, stop and say where.
 2. **Categorise.** Apply `posting-rules.md`. Leave account or division out when no rule clearly fits.
-3. **Draft.** Call `draft_statement`. Give amounts as strings, money out negative. Pass `home_division`.
-4. **Clear blockers.**
+3. **Draft.** Call `draft_statement`. Give amounts as strings, money out negative. Pass `home_division` unless the connector already knows it. On a card, balances owed and purchases are negative, and payments and refunds are positive. For a purchase billed in a later cycle, keep its date and set `posted`.
+4. **Clear blockers.** Answer with `revise_draft`, so the statement is not retyped.
    - *Does not balance:* re-read the statement. Report the exact difference if it remains.
-   - *May already be in Manager:* show both records side by side and ask. Use `duplicate: "skip"` for the same transaction, `"post"` for a different one. Never choose for the person.
+   - *May already be in Manager:* show the matches and ask. When every match is on the same amount within a day or two, one question covering all of them is enough; then use `skip_all_duplicates`. Point out any that differ in payee. Otherwise use `duplicate: "skip"` for the same transaction, `"post"` for a different one. Never choose for the person.
    - *Which account or division:* ask, grouping similar items.
 5. **Show the draft:** a table of date, description, amount, account and division, then warnings, division mismatches, and what needs settling. Offer it as a CSV to edit. If they return an edited CSV, draft again.
 6. **Ask for approval,** naming the account, the number of entries and the total.

@@ -305,3 +305,107 @@ def test_parse_money_rejects(bad: Any) -> None:
 def test_draft_code_cannot_escape_the_folder() -> None:
     with pytest.raises(ValueError):
         st._load_draft("../../secret")
+
+
+def _card() -> dict[str, Any]:
+    """A card statement: opens owing 100, closes owing 60."""
+
+    def buy(when: str, amount: str, **extra: Any) -> dict:
+        supplies = {"account": "Supplies", "division": "Youth"}
+        return {"date": when, "amount": amount, "description": "Buy", **supplies, **extra}
+
+    return {
+        "account": "Card",
+        "home_division": "Youth",
+        "period_start": "2026-10-24",
+        "period_end": "2026-11-23",
+        "opening_balance": "-100",
+        "closing_balance": "-60",
+        "transactions": [
+            buy("2026-10-21", "-40", posted="2026-10-24"),
+            buy("2026-11-05", "-20"),
+            {**buy("2026-11-23", "100"), "account": "Youth Checking"},
+        ],
+    }
+
+
+@pytest.fixture
+def card(monkeypatch: pytest.MonkeyPatch, books: FakeManager) -> FakeManager:
+    monkeypatch.setitem(LEDGER, "cc", "Card")
+    books.add("2026-10-10", "earlier buy", ("cc", "dy", -100), ("sup", "dy", 100))
+    # The bank shows the card payment a day after the card does.
+    books.add("2026-11-24", "card payment", ("yc", "dy", -100), ("cc", "dy", 100))
+    return books
+
+
+@pytest.mark.asyncio
+async def test_card_late_billing_and_next_day_payment(card, client) -> None:
+    draft = await st.draft_statement(client, _card())
+    assert draft["status"] == "blocked"
+    assert draft["draft_id"].startswith("d")
+    assert "1 transaction(s) may already be in Manager: 3." in draft["blockers"][0]
+    draft = await st.revise_draft(client, draft["draft_id"], skip_all_duplicates=True)
+    assert (draft["status"], draft["warnings"]) == ("ready", [])
+    out = await st.post_statement(client, client.policy, draft["approval_code"])
+    assert (out["status"], out["posted"], out["problems"]) == ("matched", 2, [])
+    late = next(e for e in card.entries.values() if e["Lines"][0].get("Credit") == 40)
+    assert late["Date"] == "2026-10-21"
+
+
+@pytest.mark.asyncio
+async def test_earlier_purchase_without_posted_is_blocked(card, client) -> None:
+    statement = _card()
+    del statement["transactions"][0]["posted"]
+    draft = await st.draft_statement(client, statement)
+    assert "set posted to the billing date" in " ".join(draft["blockers"])
+
+
+@pytest.mark.asyncio
+async def test_blocked_draft_cannot_be_posted_or_have_amounts_changed(card, client) -> None:
+    draft_id = (await st.draft_statement(client, _card()))["draft_id"]
+    with pytest.raises(ValueError, match="blocked draft"):
+        await st.post_statement(client, client.policy, draft_id)
+    with pytest.raises(ValueError, match="cannot be changed"):
+        await st.revise_draft(client, draft_id, {"1": {"amount": "-1"}})
+
+
+@pytest.mark.asyncio
+async def test_revise_answers_one_question(client) -> None:
+    statement = _statement()
+    del statement["transactions"][0]["division"]
+    draft_id = (await st.draft_statement(client, statement))["draft_id"]
+    draft = await st.revise_draft(client, draft_id, {"1": {"division": "Youth"}})
+    assert draft["status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_same_name_in_both_tabs(books, client) -> None:
+    books.banks = [{"key": "b1", "name": "Youth Checking", "code": None, "actualBalance": None}]
+    with pytest.raises(ValueError, match="key yc"):
+        await st.draft_statement(client, _statement())
+    code = (await st.draft_statement(client, {**_statement(), "account": "yc"}))["approval_code"]
+    assert (await st.post_statement(client, client.policy, code))["status"] == "matched"
+
+
+@pytest.mark.asyncio
+async def test_cash_accounts_setting(monkeypatch, books, client) -> None:
+    monkeypatch.setenv(st.CASH_ACCOUNTS_ENV, "Youth Checking = Youth; Arts Checking = Arts;")
+    books.add("2026-10-31", "opening", ("ac", "da", 250), ("don", "da", -250))
+    statement = _statement()
+    del statement["home_division"]
+    code = (await st.draft_statement(client, statement))["approval_code"]
+    report = (await st.post_statement(client, client.policy, code))["report_markdown"]
+    assert "| Youth | 1378.00 | 120.00 | 1498.00 |" in report
+    assert "| Arts | 250.00 | -120.00 | 130.00 |" in report
+    assert (await st.audit_divisions(client))["status"] == "clean"
+    monkeypatch.setenv(st.CASH_ACCOUNTS_ENV, "Youth Checking")
+    with pytest.raises(ValueError, match="Account = Division"):
+        st.cash_account_owners()
+
+
+@pytest.mark.asyncio
+async def test_report_without_setting_shows_no_cash(monkeypatch, client) -> None:
+    monkeypatch.delenv(st.CASH_ACCOUNTS_ENV, raising=False)
+    code = (await st.draft_statement(client, _statement()))["approval_code"]
+    report = (await st.post_statement(client, client.policy, code))["report_markdown"]
+    assert "Cash held" not in report and "Cash is not shown" in report

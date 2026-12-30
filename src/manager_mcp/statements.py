@@ -32,6 +32,7 @@ from manager_mcp.client import ManagerApiError, ManagerClient, ManagerUnavailabl
 from manager_mcp.scopes import WritePolicy, WritesDeniedError
 
 DRAFT_DIR_ENV = "MANAGER_MCP_DRAFT_DIR"
+CASH_ACCOUNTS_ENV = "MANAGER_MCP_CASH_ACCOUNTS"
 DUPLICATE_WINDOW_DAYS = 5
 UNASSIGNED = "(no division)"
 _PAGE = 500
@@ -87,6 +88,19 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+def cash_account_owners() -> dict[str, str]:
+    """MANAGER_MCP_CASH_ACCOUNTS: 'Account = Division; Account = Division'."""
+    owners: dict[str, str] = {}
+    for part in os.environ.get(CASH_ACCOUNTS_ENV, "").split(";"):
+        if not part.strip():
+            continue
+        account, sep, division = (p.strip() for p in part.rpartition("="))
+        if not (sep and account and division):
+            raise ValueError(f"{CASH_ACCOUNTS_ENV}: {part.strip()!r} must be 'Account = Division'.")
+        owners[account] = division
+    return owners
+
+
 # --- reading Manager -----------------------------------------------------------------
 
 
@@ -125,12 +139,16 @@ class Setup:
             await _all(client, "/divisions", "divisions", "Name", "Code"),
         )
 
-    def key_of(self, shown: Any) -> str:
-        """Turn a name shown in a Manager list back into its key."""
+    def key_of(self, shown: Any, kind: str) -> str:
+        """Turn a name shown in a Manager list back into its key.
+
+        The same name can exist as a bank account and a ledger account, so the caller says
+        which one the list shows: transaction lines name ledger accounts, transfers banks.
+        """
         if isinstance(shown, dict):
             return str(shown.get("key"))
         text = _norm(shown)
-        for row in [*self.banks, *self.ledger]:
+        for row in self.banks if kind == "bank" else self.ledger:
             if text in self.aliases(row):
                 return row["key"]
         return text
@@ -162,7 +180,10 @@ class Setup:
         bank = self._find(self.banks, wanted, "Account")
         ledger = self._find(self.ledger, wanted, "Account")
         if bank and ledger:
-            raise ValueError(f"Account {wanted!r} is both a bank account and a ledger account.")
+            raise ValueError(
+                f"Account {wanted!r} is in both the Chart of Accounts (key {ledger['key']}) and "
+                f"Bank and Cash Accounts (key {bank['key']}). Use the key, or rename one."
+            )
         if bank:
             return "bank", bank
         if ledger:
@@ -339,6 +360,13 @@ def _splits(
     return out, questions
 
 
+def _owner_of(setup: Setup, account: dict) -> str | None:
+    for name, division in cash_account_owners().items():
+        if name == account["key"] or _norm(name) in setup.aliases(account):
+            return division
+    return None
+
+
 async def build_plan(client: ManagerClient, statement: dict[str, Any]) -> dict[str, Any]:
     """Check a statement against Manager. Reads only."""
     if not isinstance(statement, dict):
@@ -372,8 +400,8 @@ async def build_plan(client: ManagerClient, statement: dict[str, Any]) -> dict[s
         blockers.append(
             f"{account['name']} has no division in Manager. Edit the account there and set one."
         )
-    elif statement.get("home_division"):
-        row = setup.division(statement["home_division"])
+    elif stated := statement.get("home_division") or _owner_of(setup, account):
+        row = setup.division(stated)
         home, home_key = row["name"], row["key"]
     else:
         blockers.append(f"home_division is required: which division owns {account['name']}?")
@@ -389,8 +417,16 @@ async def build_plan(client: ManagerClient, statement: dict[str, Any]) -> dict[s
         amount = parse_money(txn.get("amount"), label)
         if amount == 0:
             raise ValueError(f"{label}: the amount is zero.")
-        if not start <= when <= end:
-            blockers.append(f"{label} is dated {when}, outside the statement period.")
+        # A card purchase can be billed in a later cycle: date is when it was made, posted is
+        # when this statement counts it.
+        billed = parse_date(txn["posted"], f"{label} posted") if txn.get("posted") else when
+        if not start <= billed <= end:
+            blockers.append(
+                f"{label} is dated {billed}, outside the statement period. If this statement "
+                "bills an earlier purchase, keep its date and set posted to the billing date."
+            )
+        elif billed < when:
+            blockers.append(f"{label}: posted is before the transaction date.")
         seen[(when, amount)] += 1
         # Same account, day, amount and position give the same reference on every run,
         # so a statement that is loaded twice is recognised even if its text was edited.
@@ -445,13 +481,14 @@ async def build_plan(client: ManagerClient, statement: dict[str, Any]) -> dict[s
         item["existing"] = hit
         item["status"] = "covered" if item["decision"] == "skip" else "possible_duplicate"
 
+    doubtful = [str(i["number"]) for i in items if i["status"] == "possible_duplicate"]
+    if doubtful:
+        blockers.append(
+            f"{len(doubtful)} transaction(s) may already be in Manager: {', '.join(doubtful)}. "
+            'Ask the person, then set duplicate to "skip" (same) or "post" (different).'
+        )
     for item in items:
-        if item["status"] == "possible_duplicate":
-            blockers.append(
-                f"Transaction {item['number']} may already be in Manager. Set its duplicate "
-                'to "skip" (same transaction) or "post" (a different one).'
-            )
-        elif item["status"] == "new" and item["questions"]:
+        if item["status"] == "new" and item["questions"]:
             item["status"] = "needs_answer"
             blockers.append(f"Transaction {item['number']}: {' '.join(item['questions'])}")
 
@@ -463,9 +500,14 @@ async def build_plan(client: ManagerClient, statement: dict[str, Any]) -> dict[s
             f"closing balance is {closing}. Off by {closing - opening - total}.",
         )
 
+    # A record matched to this statement belongs to it, even if Manager dates it a day or two
+    # outside the period (a card payment that leaves the bank the next day, a late billing).
     now = await _balance_now(client, kind, account, moves)
-    before = now - sum((m["amount"] for m in moves if m["date"] >= start), _ZERO)
-    at_end = now - sum((m["amount"] for m in moves if m["date"] > end), _ZERO)
+    matched = {id(i["existing"]) for i in items if i["existing"]}
+    mine = [m for m in moves if id(m) in matched or start <= m["date"] <= end]
+    later = [m for m in moves if m["date"] > end and id(m) not in matched]
+    at_end = now - sum((m["amount"] for m in later), _ZERO)
+    before = at_end - sum((m["amount"] for m in mine), _ZERO)
     after = at_end + sum(
         (i["amount"] for i in items if i["status"] not in ("already_posted", "covered")), _ZERO
     )
@@ -643,8 +685,8 @@ def _fingerprint(plan: dict) -> str:
 
 
 def _draft_path(code: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{12}", code or ""):
-        raise ValueError("approval_code must be the 12-character code from draft_statement.")
+    if not re.fullmatch(r"d?[0-9a-f]{12}", code or ""):
+        raise ValueError("Use the approval_code or draft_id from draft_statement.")
     root = os.environ.get(DRAFT_DIR_ENV, "").strip()
     return (Path(root) if root else Path.home() / ".manager-mcp" / "drafts") / f"{code}.json"
 
@@ -660,15 +702,47 @@ async def draft_statement(client: ManagerClient, statement: dict[str, Any]) -> d
     plan = await build_plan(client, statement)
     out = {"status": "blocked" if plan["blockers"] else "ready", **_public(plan)}
     if plan["blockers"]:
+        # A different kind of code: post_statement does not accept it.
+        out["draft_id"] = "d" + _sha(json.dumps(statement, default=str, sort_keys=True))[:12]
+        _save_draft(out["draft_id"], statement)
         return out
     if not _new_items(plan):
         out["status"] = "nothing_to_post"
-    code = _fingerprint(plan)
+    out["approval_code"] = _fingerprint(plan)
+    _save_draft(out["approval_code"], statement)
+    return out
+
+
+def _save_draft(code: str, statement: dict[str, Any]) -> None:
     path = _draft_path(code)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(statement, default=str, indent=1), encoding="utf-8")
-    out["approval_code"] = code
-    return out
+
+
+async def revise_draft(
+    client: ManagerClient,
+    draft: str,
+    changes: dict[str, dict[str, Any]] | None = None,
+    skip_all_duplicates: bool = False,
+) -> dict[str, Any]:
+    """Answer questions on a saved draft without sending the whole statement again."""
+    statement = _load_draft(draft)
+    rows = statement["transactions"]
+    allowed = {"account", "division", "description", "duplicate", "splits", "posted"}
+    for number, change in (changes or {}).items():
+        if not 1 <= int(number) <= len(rows):
+            raise ValueError(f"This draft has no transaction {number}.")
+        if bad := sorted(set(change) - allowed):
+            raise ValueError(
+                f"{bad} cannot be changed here. Dates and amounts come from the statement: to fix "
+                "a misread one, draft the statement again."
+            )
+        rows[int(number) - 1].update(change)
+    if skip_all_duplicates:
+        for item in (await build_plan(client, statement))["items"]:
+            if item["status"] == "possible_duplicate":
+                rows[item["number"] - 1]["duplicate"] = "skip"
+    return await draft_statement(client, statement)
 
 
 def _require_scope(plan: dict, policy: WritePolicy) -> None:
@@ -682,6 +756,8 @@ def _require_scope(plan: dict, policy: WritePolicy) -> None:
 async def post_statement(
     client: ManagerClient, policy: WritePolicy, approval_code: str
 ) -> dict[str, Any]:
+    if approval_code.startswith("d") and len(approval_code) == 13:
+        raise ValueError("That is a draft_id for a blocked draft. Clear its blockers first.")
     plan = await build_plan(client, _load_draft(approval_code))
     _require_scope(plan, policy)
     items = _new_items(plan)
@@ -723,7 +799,7 @@ async def verify_statement(client: ManagerClient, approval_code: str) -> dict[st
             amount = _api_money(row.get("debit")) - _api_money(row.get("credit"))
             actual[row.get("reference") or ""].append(
                 (
-                    setup.key_of(row.get("account")),
+                    setup.key_of(row.get("account"), "ledger"),
                     setup.division_key_of(row.get("division")),
                     amount,
                 )
@@ -733,14 +809,14 @@ async def verify_statement(client: ManagerClient, approval_code: str) -> dict[st
             for row in await _cash_lines(client, stem):
                 actual[row.get("reference") or ""].append(
                     (
-                        setup.key_of(row.get("account")),
+                        setup.key_of(row.get("account"), "ledger"),
                         setup.division_key_of(row.get("division")),
                         sign * _api_money(row.get("amount")),
                     )
                 )
         for row in await _transfers(client):
             for field in ("paidFrom", "receivedIn"):
-                actual[row.get("reference") or ""].append((setup.key_of(row[field]),))
+                actual[row.get("reference") or ""].append((setup.key_of(row[field], "bank"),))
 
     problems: list[str] = []
     for item in plan["items"]:
@@ -769,9 +845,7 @@ async def verify_statement(client: ManagerClient, approval_code: str) -> dict[st
             f"Closing balance: Manager {plan['manager_closing_now']}, statement "
             f"{plan['closing_balance']}."
         )
-    balances = await division_balances(
-        client, [plan["account"]] if plan["account_kind"] == "ledger" else []
-    )
+    balances = await division_balances(client)
     status = "differences_found" if problems else "matched"
     return {
         "status": status,
@@ -801,8 +875,13 @@ def _expected(plan: dict, item: dict) -> list[tuple]:
 async def division_balances(
     client: ManagerClient, cash_ledger_accounts: list[str] | None = None
 ) -> dict[str, Any]:
-    """Cash per division, and what divisions owe each other, from Manager's own lines."""
+    """Cash per division, and what divisions owe each other, from Manager's own lines.
+
+    Without a list, uses the accounts named in MANAGER_MCP_CASH_ACCOUNTS.
+    """
     setup = await Setup.load(client)
+    if cash_ledger_accounts is None:
+        cash_ledger_accounts = list(cash_account_owners())
     names = {alias: d["name"] for d in setup.divisions for alias in setup.aliases(d)}
     cash: dict[str, Decimal] = defaultdict(lambda: _ZERO)
     due: dict[str, Decimal] = defaultdict(lambda: _ZERO)
@@ -854,6 +933,7 @@ async def division_balances(
     ]
     return {
         "divisions": rows,
+        "cash_known": bool(tracked or setup.banks),
         "cash_ledger_accounts": [a["name"] for a in tracked],
         "note": "owed_by_other_divisions matches Manager's Interdivisional loan with the sign "
         "reversed; negative means this division owes. Built from receipts, payments, transfers "
@@ -875,7 +955,7 @@ async def audit_divisions(
     setup = await Setup.load(client)
     owners = {
         setup.account(account)[1]["key"]: setup.division(division)["key"]
-        for account, division in (account_divisions or {}).items()
+        for account, division in (account_divisions or cash_account_owners()).items()
     }
     accounts = {**SYSTEM_ACCOUNTS, **{a["key"]: a["name"] for a in [*setup.banks, *setup.ledger]}}
     divisions = {d["key"]: d["name"] for d in setup.divisions}
@@ -1001,6 +1081,8 @@ def _public(plan: dict) -> dict[str, Any]:
                 for s in item["splits"]
             ],
         }
+        if item["status"] == "covered":
+            row = {k: row[k] for k in ("number", "date", "amount", "description", "status")}
         if item["questions"]:
             row["questions"] = item["questions"]
         if item["existing"]:
@@ -1089,9 +1171,25 @@ def _report(plan: dict, status: str, problems: list[str], balances: dict) -> str
     else:
         out += ["None.", ""]
     out += ["## Division balances now", ""]
-    out += _table(
-        ["Division", "Cash held", "Owed by other divisions", "Cash after settling"],
-        [list(r.values()) for r in balances["divisions"]],
-    )
-    out += [balances["note"], ""]
+    if balances["cash_known"]:
+        out += _table(
+            ["Division", "Cash held", "Owed by other divisions", "Cash after settling"],
+            [list(r.values()) for r in balances["divisions"]],
+        )
+        counted = balances["cash_ledger_accounts"]
+        if counted:
+            out += [f"Accounts counted as cash: {', '.join(counted)}.", ""]
+    else:
+        out += _table(
+            ["Division", "Owed by other divisions"],
+            [[r["division"], r["owed_by_other_divisions"]] for r in balances["divisions"]],
+        )
+        out += [f"Cash is not shown because {CASH_ACCOUNTS_ENV} is not set.", ""]
+    out += [
+        "These are today's balances in Manager, not balances at the statement date. "
+        "A negative owed figure means that division owes the money.",
+        "",
+        balances["note"],
+        "",
+    ]
     return "\n".join(out)

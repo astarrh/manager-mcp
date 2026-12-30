@@ -15,6 +15,10 @@ All notable changes to this project are documented in this file.
   duplicate check, approval code, read-back comparison and a Markdown report. Posts journal
   entries for Chart of Accounts accounts; receipts, payments and transfers for Bank and Cash
   Accounts.
+- `revise_draft`: answer a draft's questions by number, or confirm all duplicates at once.
+- `MANAGER_MCP_CASH_ACCOUNTS`: which ledger accounts hold cash, and the division that owns each.
+- Card statements: `posted` for purchases billed in a later cycle; a payment dated just outside
+  the period still counts toward the statement it matches.
 - `division_balances`: cash held by each division and what divisions owe each other.
 - `audit_divisions` (read) and `set_journal_divisions` (`ledger` scope).
 - Guides: `skills/statement-import`, `skills/statement-cross-check`.
