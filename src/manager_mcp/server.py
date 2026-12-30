@@ -12,6 +12,7 @@ from mcp.types import Icon
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 
+from manager_mcp import statements as _st
 from manager_mcp import task_tools as _tt
 from manager_mcp.client import ManagerClient
 from manager_mcp.http_auth import build_run_kwargs
@@ -161,7 +162,7 @@ async def _fetch_report(name: str, **period: Any) -> dict[str, Any]:
 
 @mcp.tool(
     description=(
-        "List curated Manager.io capabilities. Default is read-only (11 tools). "
+        "List curated Manager.io capabilities. Default is read-only (15 tools). "
         "Task tools register when write scopes match. create_*/delete_* for documents "
         "that task tools cover register only with the raw scope."
     ),
@@ -431,6 +432,66 @@ async def tax_summary(
     return await _fetch_report("tax_summary", from_date=from_date, to_date=to_date)
 
 
+@mcp.tool(
+    description=(
+        "Check a bank statement against Manager before anything is posted. Writes nothing to "
+        "Manager. Blocks if opening + transactions != closing, if a transaction may already be "
+        "in Manager, or if an account or division is missing. Flags transactions whose division "
+        "is not the one that owns the account. Returns approval_code only when nothing blocks. "
+        "statement: {account, home_division (needed for a Chart of Accounts account), "
+        "period_start, period_end, opening_balance, closing_balance, transactions: [{date, "
+        "amount (money in positive, out negative, as a string), description, account, division, "
+        "splits?: [{account, division, amount}], duplicate?: 'skip'|'post'}]}. Accounts and "
+        "divisions are names or keys. Omit account or division when unsure; never guess. "
+        "For a transfer, account is the other bank account. Show the person the whole draft."
+    ),
+    annotations=_READ_ANNOTATIONS,
+)
+async def draft_statement(statement: dict[str, Any]) -> dict[str, Any]:
+    return await _st.draft_statement(get_client(), statement)
+
+
+@mcp.tool(
+    description=(
+        "Compare Manager with an approved draft, line by line: date, amount, account, division, "
+        "closing balance, and records not on the statement. Returns report_markdown; save it "
+        "exactly as returned."
+    ),
+    annotations=_READ_ANNOTATIONS,
+)
+async def verify_statement(approval_code: str) -> dict[str, Any]:
+    return await _st.verify_statement(get_client(), approval_code)
+
+
+@mcp.tool(
+    description=(
+        "Cash held by each division and what divisions owe each other. List any Chart of "
+        "Accounts accounts that hold cash in cash_ledger_accounts; Bank and Cash Accounts are "
+        "always included."
+    ),
+    annotations=_READ_ANNOTATIONS,
+)
+async def division_balances(cash_ledger_accounts: list[str] | None = None) -> dict[str, Any]:
+    return await _st.division_balances(get_client(), cash_ledger_accounts)
+
+
+@mcp.tool(
+    description=(
+        "Audit journal entries for division mistakes: lines with no division, asset lines marked "
+        "with a division that does not own the account, and entries that cross divisions. "
+        "account_divisions maps each cash account to its owner, e.g. {'Youth Checking': 'Youth'}. "
+        "Changes nothing. Reads one record per entry, so give dates for a large set of books."
+    ),
+    annotations=_READ_ANNOTATIONS,
+)
+async def audit_divisions(
+    account_divisions: dict[str, str] | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
+    return await _st.audit_divisions(get_client(), account_divisions, from_date, to_date)
+
+
 def _make_create_tool(resource_name: str) -> Any:
     w = WRITABLE[resource_name]
     stem = w.tool_stem
@@ -553,6 +614,21 @@ def register_task_tools() -> None:
         return
     policy = get_policy()
     effective = policy.effective_write_scopes
+
+    if "banking" in effective or "ledger" in effective:
+
+        @mcp.tool(
+            name="post_statement",
+            description=(
+                "Post a drafted statement to Manager, then verify it. Call only after the person "
+                "has seen the draft and said yes to it in chat. Posts exactly what was drafted, "
+                "or refuses if Manager has changed since. Needs ledger scope for Chart of "
+                "Accounts accounts, banking scope for Bank and Cash Accounts."
+            ),
+            annotations=_WRITE_ANNOTATIONS,
+        )
+        async def post_statement(approval_code: str) -> dict[str, Any]:
+            return await _st.post_statement(get_client(), get_policy(), approval_code)
 
     if "sales" in effective:
 
@@ -769,6 +845,22 @@ def register_task_tools() -> None:
             )
 
     if "ledger" in effective:
+
+        @mcp.tool(
+            name="set_journal_divisions",
+            description=(
+                "Set the division on lines of one journal entry, and nothing else. divisions maps "
+                "line numbers from audit_divisions to division names, e.g. {'1': 'Youth'}. Call "
+                "only after the person has approved the change in chat."
+            ),
+            annotations=_WRITE_ANNOTATIONS,
+        )
+        async def set_journal_divisions(
+            entry_key: str, divisions: dict[str, str]
+        ) -> dict[str, Any]:
+            return await _st.set_journal_divisions(
+                get_client(), get_policy(), entry_key, divisions
+            )
 
         @mcp.tool(
             name="post_journal_entry",

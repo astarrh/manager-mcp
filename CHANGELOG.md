@@ -11,6 +11,16 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Statement import: `draft_statement`, `post_statement`, `verify_statement`. Balance gate,
+  duplicate check, approval code, read-back comparison and a Markdown report. Posts journal
+  entries for Chart of Accounts accounts; receipts, payments and transfers for Bank and Cash
+  Accounts.
+- `division_balances`: cash held by each division and what divisions owe each other.
+- `audit_divisions` (read) and `set_journal_divisions` (`ledger` scope).
+- Guides: `skills/statement-import`, `skills/statement-cross-check`.
+- Receipt and payment lines accept `Division`; receipts no longer require `Customer`.
+- `post_journal_entry` refuses a Bank and Cash Account line, which Manager would silently
+  put in Suspense.
 - `divisions` collection for `list_records` / `get_record`, with the
   `/division-form/{key}` single-record form. Transaction lines carry an
   optional `Division` field holding a division key, and there was previously

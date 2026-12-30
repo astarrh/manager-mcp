@@ -77,3 +77,7 @@ Thumbs.db
 *.swo
 *~
 context-mode
+
+# Private bookkeeping files
+posting-rules.md
+.manager-mcp/

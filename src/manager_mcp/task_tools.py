@@ -11,6 +11,7 @@ import httpx
 
 from manager_mcp.client import ManagerApiError, ManagerClient, ManagerUnavailableError
 from manager_mcp.scopes import WritePolicy, WritesDeniedError
+from manager_mcp.statements import _all
 from manager_mcp.writable import WRITABLE, WritableResource
 from manager_mcp.write_validate import diff_persisted, normalize_write_body, validate_write_body
 
@@ -548,6 +549,7 @@ async def post_journal_entry(
     fields: dict[str, Any],
 ) -> dict[str, Any]:
     require_write_scopes(policy, "ledger")
+    await _refuse_bank_lines(client, fields)
     out = await _post(client, WRITABLE["journal_entries"], fields)
     return _envelope(
         "ok",
@@ -555,6 +557,18 @@ async def post_journal_entry(
         body=out["body"],
         warnings=out["warnings"],
     )
+
+
+async def _refuse_bank_lines(client: ManagerClient, fields: dict[str, Any]) -> None:
+    """Manager saves such a line as 'Balanced' but posts it to Suspense, with no error."""
+    lines = fields.get("Lines") if isinstance(fields, dict) else None
+    keys = {ln.get("Account") for ln in lines or [] if isinstance(ln, dict)}
+    for row in await _all(client, "/bank-and-cash-accounts", "bankAndCashAccounts", "Name"):
+        if row.get("key") in keys:
+            raise ValueError(
+                f"{row.get('name')} is under Bank and Cash Accounts. Manager would put this side "
+                "of the journal entry in Suspense. Use a receipt, payment or transfer."
+            )
 
 
 async def void_document(

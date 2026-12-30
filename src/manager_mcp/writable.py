@@ -111,6 +111,7 @@ _RECEIPT_LINE_KNOWN = frozenset(
         "Account",
         "AccountsReceivableCustomer",
         "AccountsReceivableSalesInvoice",
+        "Division",
         "Item",
         "Qty",
         "SalesInvoice",
@@ -121,7 +122,7 @@ _RECEIPT_LINE_KNOWN = frozenset(
         "TaxCode",
     }
 )
-_RECEIPT_REQUIRED = frozenset({"ReceivedIn", "Customer", "Date", "Lines"})
+_RECEIPT_REQUIRED = frozenset({"ReceivedIn", "Date", "Lines"})
 
 _PAYMENT_KNOWN = frozenset(
     {
@@ -156,6 +157,7 @@ _PAYMENT_LINE_KNOWN = frozenset(
         "Account",
         "AccountsPayableSupplier",
         "AccountsPayablePurchaseInvoice",
+        "Division",
         "Item",
         "PurchaseInvoice",
         "Amount",

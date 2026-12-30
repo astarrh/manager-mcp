@@ -1,3 +1,15 @@
+> **This is a fork of [flumpiey/manager-mcp](https://github.com/flumpiey/manager-mcp).**
+> It adds a checked workflow for entering bank statements in Manager.io:
+>
+> - Blocks a statement that doesn't balance or may already be entered
+> - Posts only the approved draft, then reads Manager back to confirm it
+> - Flags transactions where one division's account paid or received for another
+> - Audits journal entries for missing or wrong divisions
+>
+> Tested against Manager Server 26.8.4 with sample data. Not affiliated with Manager.io.
+> Try it on a test business and back up your books first. See
+> [Statement import](#statement-import-this-fork).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flumpiey/manager-mcp/main/assets/banner-dark.svg">
   <img src="https://raw.githubusercontent.com/flumpiey/manager-mcp/main/assets/banner-light.svg" alt="MANAGER-MCP: read-first, scope-gated access to Manager.io accounting for AI assistants" width="1280">
@@ -16,7 +28,7 @@
 
 ## Features
 
-- **Read-only by default.** With no scopes set, the server registers 11 read tools and nothing that can change data. Every read tool declares the MCP read-only annotation.
+- **Read-only by default.** With no scopes set, the server registers 15 read tools and nothing that can change data. Every read tool declares the MCP read-only annotation.
 - **Remote HTTP mode.** Opt-in Streamable HTTP with Google sign-in, an email allowlist and 24-hour tokens, for remote MCP connectors behind a TLS reverse proxy.
 - **Scoped writes.** `MANAGER_MCP_WRITE_SCOPES` and `MANAGER_MCP_DELETE_SCOPES` take a comma-separated list of domains. Delete is never implied by write.
 - **Task tools.** Intent-shaped writes such as `record_customer_payment` (receipt plus invoice allocation) instead of raw form posts.
@@ -136,7 +148,7 @@ A narrow set covers most bookkeeping:
 
 ## Tools
 
-The server registers 11 tools with no scopes, 82 with every domain scope on, and 100 with `raw`.
+The server registers 15 read tools with no scopes, and more as scopes are added.
 
 ### Read tools (always on)
 
@@ -200,6 +212,46 @@ Each enabled scope also registers `create_*` and `update_*` (write) and `delete_
 5. **`raw` escape hatch.** `raw` expands to every domain scope and restores `create_*` and `delete_*` for task-covered documents. Use it only when you need the full CRUD set.
 
 A deposit is not revenue. Confirm tax and VAT treatment of deposits with your accountant.
+
+## Statement import (this fork)
+
+| Tool | Access | What it does |
+| --- | --- | --- |
+| `draft_statement` | read | Checks a statement: balance, duplicates, missing accounts or divisions, division mismatches. Returns an approval code when nothing blocks. |
+| `post_statement` | write (`ledger` or `banking`) | Posts exactly the approved draft, or refuses. Then verifies. |
+| `verify_statement` | read | Compares Manager with the draft line by line. Returns the report. |
+| `division_balances` | read | Cash per division, and what divisions owe each other. |
+| `audit_divisions` | read | Journal lines with a missing or wrong division, and entries that cross divisions. |
+| `set_journal_divisions` | write (`ledger`) | Changes only the divisions on one journal entry. |
+
+Drafts are saved in `.manager-mcp/drafts` in your home folder (change it with `MANAGER_MCP_DRAFT_DIR`). They hold statement details, so treat that folder as private.
+
+The approval code proves that what is posted is what was drafted. It cannot prove that a person said yes, so set `post_statement` and the other write tools to need approval in your AI app.
+
+### Windows setup
+
+1. Install [uv](https://docs.astral.sh/uv/) and unzip or clone this repo, for example to `C:\Tools\manager-mcp`.
+2. In Manager, open the business, then **Settings > Access Tokens**. Create a token and copy its endpoint and secret.
+3. In Claude Desktop, open the config with **Edit config** and add:
+
+```json
+"mcpServers": {
+  "manager": {
+    "command": "uv",
+    "args": ["run", "--directory", "C:\\Tools\\manager-mcp", "manager-mcp"],
+    "env": {
+      "MANAGER_API_URL": "http://127.0.0.1:55667/api2",
+      "MANAGER_API_KEY": "<token>",
+      "MANAGER_MCP_WRITE_SCOPES": ""
+    }
+  }
+}
+```
+
+4. Quit and reopen Claude. Manager must be open too.
+5. Leave the write scopes empty until the drafts and the audit look right. Then set it to `ledger`.
+
+One token reaches one business. Add a second entry for a second business.
 
 ## Remote HTTP mode
 

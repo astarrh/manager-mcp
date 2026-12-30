@@ -246,5 +246,5 @@ async def test_search_line_items_caps_page_size_and_reads_line_description() -> 
 @pytest.mark.asyncio
 async def test_every_default_tool_is_annotated_read_only() -> None:
     tools = await mcp.list_tools()
-    assert len(tools) == 11
+    assert len(tools) == 15
     assert all(t.annotations and t.annotations.readOnlyHint for t in tools)
